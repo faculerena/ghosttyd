@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ghosttyd</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5/css/xterm.css" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; background: #1a1a1a; overflow: hidden; }
+    #tc { position: relative; width: 100%; height: 100%; }
+    #terminal { width: 100%; height: 100%; }
+    #image-canvas { position: absolute; top: 0; left: 0; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <div id="tc">
+    <div id="terminal"></div>
+    <canvas id="image-canvas"></canvas>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5/lib/xterm.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10/lib/addon-fit.js"></script>
+  <script>
+  (function () {
+    const term = new Terminal({
+      cursorBlink: true,
+      theme: { background: '#1a1a1a', foreground: '#d4d4d4' },
+      scrollback: 10000,
+    });
+    const fit = new FitAddon.FitAddon();
+    term.loadAddon(fit);
+    term.open(document.getElementById('terminal'));
+    fit.fit();
+
+    const canvas = document.getElementById('image-canvas');
+    const ctx = canvas.getContext('2d');
+    const placed = new Map();
+    let scrollOffset = 0;
+
+    function cellSize() {
+      return {
+        cw: canvas.width / term.cols,
+        ch: canvas.height / term.rows,
+      };
+    }
+
+    function syncCanvas() {
+      const dpr = window.devicePixelRatio || 1;
+      const container = canvas.parentElement;
+      canvas.width = container.clientWidth * dpr;
+      canvas.height = container.clientHeight * dpr;
+      canvas.style.width = container.clientWidth + 'px';
+      canvas.style.height = container.clientHeight + 'px';
+      redraw();
+    }
+
+    function redraw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const { cw, ch } = cellSize();
+      for (const [, img] of placed) {
+        const x = img.col * cw;
+        const y = (img.row - scrollOffset) * ch;
+        if (y + img.imageData.height < 0 || y > canvas.height) continue;
+        ctx.putImageData(img.imageData, x, y);
+      }
+    }
+
+    syncCanvas();
+
+    const wsUrl = (location.protocol === 'https:' ? 'wss' : 'ws') +
+      '://' + location.host + '/ws?cols=' + term.cols + '&rows=' + term.rows;
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = 'arraybuffer';
+
+    ws.onclose = () => term.write('\r\n[disconnected]\r\n');
+
+    ws.onmessage = function (ev) {
+      const data = new Uint8Array(ev.data);
+      if (!data.length) return;
+      const tag = data[0];
+      if (tag === 0x01) {
+        term.write(data.subarray(1));
+      } else if (tag === 0x02 && data.length >= 22) {
+        const v = new DataView(ev.data);
+        const id = v.getUint32(1, false);
+        const fmt = v.getUint8(5);
+        const w = v.getUint32(6, false);
+        const h = v.getUint32(10, false);
+        const col = v.getUint32(14, false);
+        const row = v.getUint32(18, false);
+        const px = data.subarray(22);
+        let rgba;
+        if (fmt === 32) {
+          rgba = new Uint8ClampedArray(px.buffer, px.byteOffset, px.byteLength);
+        } else {
+          rgba = new Uint8ClampedArray(w * h * 4);
+          for (let i = 0, j = 0; i < w * h * 3; i += 3, j += 4) {
+            rgba[j] = px[i]; rgba[j+1] = px[i+1]; rgba[j+2] = px[i+2]; rgba[j+3] = 255;
+          }
+        }
+        placed.set(id, { imageData: new ImageData(rgba, w, h), col, row });
+        redraw();
+      } else if (tag === 0x03 && data.length >= 5) {
+        placed.delete(new DataView(ev.data).getUint32(1, false));
+        redraw();
+      }
+    };
+
+    term.onData(function (d) {
+      if (ws.readyState !== 1) return;
+      const enc = new TextEncoder().encode(d);
+      const msg = new Uint8Array(1 + enc.length);
+      msg[0] = 0x01; msg.set(enc, 1);
+      ws.send(msg);
+    });
+
+    term.onResize(function ({ cols, rows }) {
+      syncCanvas();
+      if (ws.readyState !== 1) return;
+      const msg = new Uint8Array(5);
+      const v = new DataView(msg.buffer);
+      v.setUint8(0, 0x02);
+      v.setUint16(1, cols, false);
+      v.setUint16(3, rows, false);
+      ws.send(msg);
+    });
+
+    term.onScroll(function (y) { scrollOffset = y; redraw(); });
+    window.addEventListener('resize', function () { fit.fit(); syncCanvas(); });
+  })();
+  </script>
+</body>
+</html>

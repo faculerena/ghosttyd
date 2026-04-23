@@ -1,0 +1,9 @@
+# Rust
+/target/
+
+# Frontend
+/frontend/node_modules/
+/frontend/dist/
+
+# Build output (served statically, not committed)
+/dist/
